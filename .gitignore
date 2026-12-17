@@ -1,0 +1,9 @@
+.DS_Store
+build/
+Derived/
+DerivedData/
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+AnyStream.xcworkspace
+AnyStream.xcodeproj
+.swiftpm/
