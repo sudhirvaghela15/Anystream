@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 #if os(macOS)
 import AppKit
 #endif
@@ -20,6 +23,10 @@ struct PlaybackScreen: View {
     @State private var seconds: Double = 0
     @State private var duration: Double = 0
     @State private var lastSaved: Double = 0
+    /// iOS overlay top bar: shown on appear/tap, auto-hidden after a delay.
+    /// Incrementing the token restarts the `.task(id:)` auto-hide timer.
+    @State private var isTopBarVisible = true
+    @State private var topBarRefreshToken = 0
 
     private enum HiAnimeState {
         case idle
@@ -57,6 +64,18 @@ struct PlaybackScreen: View {
             .navigationTitle(request.detail.displayTitle)
             .toolbar { toolbarContent }
             .onExitCommand(perform: close)
+            #else
+            .onAppear { showTopBarTemporarily() }
+            .onChange(of: isPlayerReady) { _, ready in
+                if ready {
+                    showTopBarTemporarily()
+                } else {
+                    keepTopBarVisible()
+                }
+            }
+            .task(id: topBarRefreshToken) {
+                await autoHideTopBarAfterDelay()
+            }
             #endif
     }
 
@@ -82,6 +101,9 @@ struct PlaybackScreen: View {
 
             VStack {
                 topBar
+                    .opacity(isTopBarVisible ? 1 : 0)
+                    .offset(y: isTopBarVisible ? 0 : -8)
+                    .allowsHitTesting(isTopBarVisible)
                 Spacer(minLength: 0)
             }
             .ignoresSafeArea(edges: .bottom)
@@ -114,7 +136,8 @@ struct PlaybackScreen: View {
                     model: hls,
                     url: url,
                     startTime: request.startTime,
-                    onProgress: updateProgress
+                    onProgress: updateProgress,
+                    onTap: { showTopBarTemporarily() }
                 )
 
             case let .failed(message):
@@ -124,7 +147,8 @@ struct PlaybackScreen: View {
             EmbedWebView(
                 url: embedURL,
                 cleanUserAgent: request.source.usesCleanUserAgent,
-                onProgress: updateProgress
+                onProgress: updateProgress,
+                onTap: { showTopBarTemporarily() }
             )
             .id(reloadKey)
         } else if let sourceError {
@@ -240,6 +264,7 @@ struct PlaybackScreen: View {
             if request.source.isEmbed {
                 Button {
                     reloadKey += 1
+                    showTopBarTemporarily()
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
@@ -288,6 +313,38 @@ struct PlaybackScreen: View {
         }
         parts.append(request.source.label)
         return parts.joined(separator: " · ")
+    }
+
+    // MARK: - Auto-hide top bar (iOS overlay only; harmless on macOS)
+
+    /// Only a playing, loaded stream may auto-hide the bar. Resolving,
+    /// loading, paused (HiAnime), or error states keep it visible.
+    private var isPlayerReady: Bool {
+        if request.source == .hianime {
+            guard case .ready = hiState else { return false }
+            return !hls.loading && hls.errorMessage == nil && hls.isPlaying
+        }
+        return embedURL != nil && sourceError == nil
+    }
+
+    private func showTopBarTemporarily() {
+        withAnimation(.easeInOut(duration: 0.25)) { isTopBarVisible = true }
+        topBarRefreshToken += 1 // restart the auto-hide timer
+    }
+
+    private func keepTopBarVisible() {
+        withAnimation(.easeInOut(duration: 0.25)) { isTopBarVisible = true }
+        topBarRefreshToken += 1 // cancel any pending hide via task(id:) restart
+    }
+
+    private func autoHideTopBarAfterDelay() async {
+        guard isPlayerReady else { return }
+        #if os(iOS)
+        guard !UIAccessibility.isVoiceOverRunning else { return }
+        #endif
+        try? await Task.sleep(for: .seconds(3))
+        guard !Task.isCancelled, isPlayerReady else { return }
+        withAnimation(.easeInOut(duration: 0.25)) { isTopBarVisible = false }
     }
 
     // MARK: - Sources
@@ -349,6 +406,7 @@ struct PlaybackScreen: View {
         saveProgress()
         request.startTime = seconds
         request.source = source
+        showTopBarTemporarily()
     }
 
     // MARK: - Teardown

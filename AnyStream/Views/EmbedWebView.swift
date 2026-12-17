@@ -13,12 +13,16 @@ struct EmbedWebView: View {
     let url: URL
     let cleanUserAgent: Bool
     var onProgress: (Double, Double) -> Void = { _, _ in }
+    /// Fired on any tap on the web-video area, without consuming the tap
+    /// (the site's own player controls still receive it).
+    var onTap: () -> Void = {}
 
     var body: some View {
         WebViewRepresentable(
             url: url,
             cleanUserAgent: cleanUserAgent,
-            onProgress: onProgress
+            onProgress: onProgress,
+            onTap: onTap
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black)
@@ -32,11 +36,13 @@ private struct WebViewRepresentable: UIViewRepresentable {
     let url: URL
     let cleanUserAgent: Bool
     let onProgress: (Double, Double) -> Void
+    let onTap: () -> Void
 
     func makeCoordinator() -> EmbedCoordinator { EmbedCoordinator() }
 
     func makeUIView(context: Context) -> WKWebView {
         let webView = makeEmbedWebView(coordinator: context.coordinator)
+        context.coordinator.onTap = onTap
         context.coordinator.attach(webView)
         context.coordinator.load(url, cleanUserAgent: cleanUserAgent, in: webView)
         return webView
@@ -44,6 +50,7 @@ private struct WebViewRepresentable: UIViewRepresentable {
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         context.coordinator.onProgress = onProgress
+        context.coordinator.onTap = onTap
         context.coordinator.load(url, cleanUserAgent: cleanUserAgent, in: webView)
     }
 
@@ -56,11 +63,13 @@ private struct WebViewRepresentable: NSViewRepresentable {
     let url: URL
     let cleanUserAgent: Bool
     let onProgress: (Double, Double) -> Void
+    let onTap: () -> Void
 
     func makeCoordinator() -> EmbedCoordinator { EmbedCoordinator() }
 
     func makeNSView(context: Context) -> WKWebView {
         let webView = makeEmbedWebView(coordinator: context.coordinator)
+        context.coordinator.onTap = onTap
         context.coordinator.attach(webView)
         context.coordinator.load(url, cleanUserAgent: cleanUserAgent, in: webView)
         return webView
@@ -68,6 +77,7 @@ private struct WebViewRepresentable: NSViewRepresentable {
 
     func updateNSView(_ webView: WKWebView, context: Context) {
         context.coordinator.onProgress = onProgress
+        context.coordinator.onTap = onTap
         context.coordinator.load(url, cleanUserAgent: cleanUserAgent, in: webView)
     }
 
@@ -115,6 +125,11 @@ private func makeEmbedWebView(coordinator: EmbedCoordinator) -> WKWebView {
 final class EmbedCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
     var onProgress: ((Double, Double) -> Void)?
     var onError: ((String?) -> Void)?
+    var onTap: (() -> Void)?
+
+    #if os(iOS)
+    private var tapRecognizer: UITapGestureRecognizer?
+    #endif
 
     private weak var webView: WKWebView?
     private var loadedURL: URL?
@@ -130,6 +145,17 @@ final class EmbedCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         self.webView = webView
         startProgressTimer()
 
+        #if os(iOS)
+        // Report taps (to show player chrome) without consuming them:
+        // cancelsTouchesInView=false + simultaneous recognition lets the
+        // site's own play/pause/quality controls receive the same tap.
+        let recognizer = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+        recognizer.cancelsTouchesInView = false
+        recognizer.delegate = self
+        webView.addGestureRecognizer(recognizer)
+        tapRecognizer = recognizer
+        #endif
+
         pauseObserver = NotificationCenter.default.addObserver(
             forName: .anyStreamPauseEmbedMedia,
             object: nil,
@@ -138,6 +164,12 @@ final class EmbedCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
             self?.pauseMedia()
         }
     }
+
+    #if os(iOS)
+    @objc private func handleTap() {
+        onTap?()
+    }
+    #endif
 
     /// Pauses playback but keeps the page visible (used when backgrounding).
     func pauseMedia() {
@@ -179,15 +211,24 @@ final class EmbedCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         popups.removeAll()
 
         if let webView {
+            #if os(iOS)
+            if let tapRecognizer {
+                webView.removeGestureRecognizer(tapRecognizer)
+            }
+            #endif
             webView.stopLoading()
             webView.loadHTMLString("<html><body style='background:#000'></body></html>", baseURL: nil)
             webView.navigationDelegate = nil
             webView.uiDelegate = nil
         }
+        #if os(iOS)
+        tapRecognizer = nil
+        #endif
         webView = nil
         loadedURL = nil
         onProgress = nil
         onError = nil
+        onTap = nil
     }
 
     func load(_ url: URL, cleanUserAgent: Bool, in webView: WKWebView) {
@@ -334,3 +375,14 @@ final class EmbedCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         completionHandler(defaultText)
     }
 }
+
+#if os(iOS)
+extension EmbedCoordinator: UIGestureRecognizerDelegate {
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
+    }
+}
+#endif

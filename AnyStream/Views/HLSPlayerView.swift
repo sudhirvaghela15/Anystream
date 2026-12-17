@@ -12,6 +12,9 @@ struct HLSPlayerView: View {
     let url: URL
     var startTime: Double = 0
     var onProgress: (Double, Double) -> Void = { _, _ in }
+    /// Fired on any tap on the video (alongside the player's own controls,
+    /// which still toggle play/pause as usual).
+    var onTap: () -> Void = {}
 
     var body: some View {
         ZStack {
@@ -42,6 +45,7 @@ struct HLSPlayerView: View {
                 .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 14))
             }
         }
+        .simultaneousGesture(TapGesture().onEnded { onTap() })
         .onAppear {
             model.onProgress = onProgress
             model.load(url: url, startTime: startTime)
@@ -62,16 +66,25 @@ final class HLSPlayerModel: ObservableObject {
 
     @Published var loading = true
     @Published var errorMessage: String?
+    /// True only while actually playing; used to keep chrome visible when paused.
+    @Published private(set) var isPlaying = false
 
     var onProgress: ((Double, Double) -> Void)?
 
     private var statusObservation: NSKeyValueObservation?
+    private var rateObservation: NSKeyValueObservation?
     private var timeObserver: Any?
     private var loadedURL: URL?
 
     init() {
         player.actionAtItemEnd = .pause
         player.allowsExternalPlayback = true
+
+        rateObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
+            Task { @MainActor in
+                self?.isPlaying = player.timeControlStatus == .playing
+            }
+        }
 
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 5, preferredTimescale: 600),
@@ -139,6 +152,7 @@ final class HLSPlayerModel: ObservableObject {
     func stop() {
         player.pause()
         player.rate = 0
+        isPlaying = false
         player.replaceCurrentItem(with: nil)
         statusObservation = nil
         loadedURL = nil
